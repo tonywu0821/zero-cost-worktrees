@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# wt-setup-deps — prepare a fresh git worktree cheaply on APFS.
+#
+# Usage: wt-setup-deps [--include] [--no-install] [worktree_dir]   (default: cwd)
+#
+#   1. --include: copy files listed in the main checkout's .worktreeinclude
+#      (gitignore syntax; only files that are gitignored, never overwrites).
+#   2. For every tracked package.json dir whose main-checkout copy has deps
+#      installed, clone them with `cp -c` (APFS copy-on-write: unchanged files
+#      share disk blocks with the main checkout, so they cost ~nothing).
+#        yarn classic / npm   -> node_modules
+#        yarn berry (pnp)     -> .yarn/unplugged (zips live in global cache)
+#        pnpm / bun           -> skipped (already share a global store)
+#   3. Reconcile with the package manager (skip with --no-install or
+#      WT_SETUP_NO_INSTALL=1). Unchanged packages keep size+mtime, so the
+#      install skips them and they stay shared.
+#
+# Never fails the caller: problems are logged to stderr and it exits 0.
+# Note: `du` counts clones at full size; use `df` to see real usage.
+
+set -uo pipefail
+
+log() { echo "[wt-setup-deps] $*" >&2; }
+
+include=0
+install=1
+[ "${WT_SETUP_NO_INSTALL:-}" = 1 ] && install=0
+target=.
+for a in "$@"; do
+  case "$a" in
+    --include) include=1 ;;
+    --no-install) install=0 ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    *) target="$a" ;;
+  esac
+done
+
+WT=$(git -C "$target" rev-parse --show-toplevel 2>/dev/null) || { log "not a git repo: $target"; exit 0; }
+common=$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0
+MAIN=$(dirname "$common")
+if [ "$WT" = "$MAIN" ]; then log "$WT is the main checkout, nothing to do"; exit 0; fi
+log "main=$MAIN"
+log "worktree=$WT"
+
+clone() { # clone <relpath>: main/<relpath> -> wt/<relpath>, only if missing
+  local src="$MAIN/$1" dst="$WT/$1"
+  [ -e "$src" ] || return 0
+  if [ -e "$dst" ]; then log "skip $1 (exists)"; return 0; fi
+  mkdir -p "$(dirname "$dst")"
+  # clonefile(2) clones a whole directory tree in one syscall (~15s for 4G of
+  # node_modules); `cp -cR` clones file by file and takes minutes.
+  if /usr/bin/python3 -I -c '
+import ctypes, sys
+libc = ctypes.CDLL(None, use_errno=True)
+sys.exit(0 if libc.clonefile(sys.argv[1].encode(), sys.argv[2].encode(), 0) == 0 else 1)
+' "$src" "$dst" 2>/dev/null; then
+    log "cloned $1"
+  elif cp -cRp "$src" "$dst" 2>/dev/null; then
+    log "cloned $1 (cp -c fallback)"
+  else
+    log "clone failed: $1"; rm -rf "$dst"
+  fi
+}
+
+# ---- 1. .worktreeinclude -------------------------------------------------
+if [ "$include" = 1 ] && [ -f "$MAIN/.worktreeinclude" ]; then
+  git -C "$MAIN" ls-files -z --others --ignored --exclude-from="$MAIN/.worktreeinclude" 2>/dev/null |
+    while IFS= read -r -d '' f; do
+      case "$f" in .claude/worktrees/*|*node_modules/*) continue ;; esac
+      git -C "$MAIN" check-ignore -q -- "$f" || continue
+      [ -e "$WT/$f" ] && continue
+      mkdir -p "$(dirname "$WT/$f")" && cp -cp "$MAIN/$f" "$WT/$f" && log "included $f"
+    done
+fi
+
+# ---- 2. clone deps -------------------------------------------------------
+pm_of() { # pm_of <dir>  (relative to worktree)
+  local d="$WT/$1"
+  if [ -f "$d/pnpm-lock.yaml" ]; then echo pnpm
+  elif [ -f "$d/bun.lock" ] || [ -f "$d/bun.lockb" ]; then echo bun
+  elif [ -f "$d/package-lock.json" ]; then echo npm
+  elif [ -f "$d/yarn.lock" ]; then
+    if [ -f "$d/.yarnrc.yml" ] || grep -qE '"packageManager": *"yarn@([2-9]|[1-9][0-9])' "$d/package.json" 2>/dev/null
+    then echo berry; else echo yarn; fi
+  else echo none   # workspace member, installed by its root
+  fi
+}
+
+install_dirs=()
+while IFS= read -r p; do
+  d=$(dirname "$p")
+  case "$d" in .claude/worktrees/*) continue ;; esac
+  pm=$(pm_of "$d")
+  case "$pm" in
+    pnpm|bun) log "skip $d ($pm shares a global store)"; continue ;;
+    berry)
+      clone "$d/.yarn/unplugged"
+      clone "$d/.yarn/install-state.gz"   # else yarn rebuilds every unplugged pkg
+      grep -qE '^nodeLinker: *"?node-modules' "$WT/$d/.yarnrc.yml" 2>/dev/null && clone "$d/node_modules" ;;
+    *) clone "$d/node_modules" ;;
+  esac
+  # only (re)install where the main checkout actually has deps installed
+  if [ "$pm" != none ] && { [ -d "$MAIN/$d/node_modules" ] || [ -d "$MAIN/$d/.yarn/unplugged" ]; }; then
+    install_dirs+=("$pm:$d")
+  fi
+done < <(git -C "$WT" ls-files -- 'package.json' '*/package.json' | awk -F/ '{print NF"\t"$0}' | sort -n | cut -f2)
+
+# ---- 3. reconcile --------------------------------------------------------
+[ "$install" = 1 ] || { log "done (install skipped)"; exit 0; }
+[ ${#install_dirs[@]} -gt 0 ] || { log "done (nothing to install)"; exit 0; }
+
+if [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
+  # shellcheck disable=SC1091
+  . "${NVM_DIR:-$HOME/.nvm}/nvm.sh" >/dev/null 2>&1
+fi
+
+for entry in "${install_dirs[@]}"; do
+  pm=${entry%%:*}; d=${entry#*:}
+  (
+    cd "$WT/$d" || exit 1
+    # nvm walks up from cwd to find .nvmrc
+    command -v nvm >/dev/null 2>&1 && { nvm use --silent >/dev/null 2>&1 || true; }
+    log "install ($pm) in $d"
+    case "$pm" in
+      yarn)  yarn install --frozen-lockfile --prefer-offline --non-interactive ;;
+      berry) yarn install --immutable ;;
+      npm)   npm install --prefer-offline --no-audit --no-fund ;;
+    esac
+  ) >&2 || log "install failed in $d (non-fatal; run it manually)"
+done
+log "done"
+exit 0
