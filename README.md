@@ -1,6 +1,7 @@
-# wt-setup-deps
+# zero-cost-worktrees
 
-Git worktrees that cost almost no disk on macOS.
+Git worktrees that cost almost no disk on macOS: `node_modules` cloned with
+APFS copy-on-write instead of reinstalled.
 
 Every new worktree of a JavaScript monorepo usually runs a full `yarn install`:
 minutes of waiting and gigabytes of `node_modules` per worktree. If you (or your
@@ -35,8 +36,8 @@ main checkout, since clones can't cross volumes.
 ## Install
 
 ```sh
-git clone https://github.com/tonywu0821/wt-setup-deps.git
-cd wt-setup-deps
+git clone https://github.com/tonywu0821/zero-cost-worktrees.git
+cd zero-cost-worktrees
 ./install.sh            # links bin/* into ~/.local/bin
 ```
 
