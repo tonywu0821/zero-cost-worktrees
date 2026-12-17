@@ -18,8 +18,9 @@ Measured on a large Yarn 1 monorepo with about 4.3 GB of `node_modules`:
 |                         | full install | zero-cost-worktrees |
 | ----------------------- | -----------: | ------------------: |
 | time until deps usable  | 10–15 min    | ~25 s clone + short reconcile |
-| real disk per worktree  | ~4 GB        | ~0.2 GB |
-| 13 worktrees            | ~41 GB       | ~3 GB |
+| real disk, `node_modules` only | ~4 GB  | ~0.2 GB |
+| real disk, whole worktree      | ~4.5 GB | ~0.5 GB |
+| 13 worktrees            | 40.7 GB      | 6.0 GB |
 
 ## Quick start
 

@@ -189,6 +189,14 @@ the main checkout (after pulling a new lockfile, say) gives it new files, and
 the worktrees keep the old ones to themselves. Run `wt-rededupe` on them now
 and then.
 
+**A tracked file shows up as modified after setup.**
+The install step runs your project's `postinstall` scripts, as any install
+does. Some regenerate tracked files (for example MSW rewriting
+`mockServiceWorker.js`). That isn't caused by cloning, and a plain
+`yarn install` produces the same change. Revert it with `git checkout -- <file>`,
+or skip the install with `--no-install` if the branch's lockfile matches the
+main checkout.
+
 **`wt-doctor` says a worktree is on another volume.**
 Clones can't cross APFS volumes. Keep worktrees on the same disk as the main
 checkout. An external drive, or a separate APFS volume, falls back to full
