@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# wt-doctor — check that zero-cost worktrees will work here.
+#
+# Usage: wt-doctor [repo-dir]   (default: current folder)
+#
+# Checks the system, then the repository: APFS, dependencies installed in the
+# main checkout, and that every worktree is on the same volume. Exits 1 if
+# something needs fixing.
+
+set -uo pipefail
+
+case "${1:-}" in -h|--help) sed -n '2,8p' "$0"; exit 0 ;; esac
+
+problems=0
+ok()   { printf '  \033[32mok\033[0m    %s\n' "$*"; }
+info() { printf '  \033[36minfo\033[0m  %s\n' "$*"; }
+warn() { printf '  \033[33mwarn\033[0m  %s\n' "$*"; problems=$((problems + 1)); }
+bad()  { printf '  \033[31mfail\033[0m  %s\n' "$*"; problems=$((problems + 1)); }
+
+echo "system"
+if [ "$(uname -s)" = Darwin ]; then ok "macOS $(sw_vers -productVersion)"; else bad "not macOS: APFS clones need macOS"; fi
+
+if xcode-select -p >/dev/null 2>&1 &&
+   /usr/bin/python3 -I -c 'import ctypes; ctypes.CDLL(None).clonefile' >/dev/null 2>&1; then
+  ok "/usr/bin/python3 can call clonefile(2)"
+else
+  bad "/usr/bin/python3 is missing: run xcode-select --install"
+fi
+
+if command -v wt-setup-deps >/dev/null; then ok "wt-setup-deps is on PATH"
+else warn "wt-setup-deps is not on PATH: add ~/.local/bin to PATH"; fi
+
+settings="$HOME/.claude/settings.json"
+if [ -f "$settings" ] && grep -q 'WorktreeCreate' "$settings"; then
+  info "Claude Code has a WorktreeCreate hook in $settings"
+fi
+
+dir=${1:-.}
+top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || {
+  echo; echo "repository"; info "$dir is not a git repository; pass one to check it"
+  exit $((problems > 0))
+}
+main=$(dirname "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)")
+echo; echo "repository $main"
+
+device=$(df "$main" | tail -1 | awk '{print $1}')
+fs=$(diskutil info "$device" 2>/dev/null | awk -F': *' '/Type \(Bundle\)/ {print $2}')
+if [ "$fs" = apfs ]; then ok "on APFS"; else bad "filesystem is '${fs:-unknown}': clones need APFS"; fi
+
+found=0
+while IFS= read -r p; do
+  d=$(dirname "$p"); m="$main/$d"
+  if   [ -f "$m/pnpm-lock.yaml" ]; then pm=pnpm
+  elif [ -f "$m/bun.lock" ] || [ -f "$m/bun.lockb" ]; then pm=bun
+  elif [ -f "$m/package-lock.json" ]; then pm=npm
+  elif [ -f "$m/yarn.lock" ]; then
+    if [ -f "$m/.yarnrc.yml" ]; then pm="yarn 2+"; else pm="yarn 1"; fi
+  else continue
+  fi
+  found=1
+  [ "$d" = . ] && d="(root)"
+  case "$pm" in
+    pnpm|bun) info "$d: $pm already shares a global store, nothing to clone" ;;
+    "yarn 2+")
+      if [ -d "$m/.yarn/unplugged" ] || [ -d "$m/node_modules" ] || [ -f "$m/.pnp.cjs" ]; then ok "$d: $pm, installed in main checkout"
+      else warn "$d: $pm, not installed in main checkout: run yarn install there first"; fi ;;
+    *)
+      if [ -d "$m/node_modules" ]; then ok "$d: $pm, node_modules installed in main checkout"
+      else warn "$d: $pm, no node_modules in main checkout: run the install there first"; fi ;;
+  esac
+done < <(git -C "$main" ls-files -- package.json '*/package.json')
+[ "$found" = 1 ] || warn "no package.json with a lockfile: nothing to clone"
+
+main_dev=$(stat -f %d "$main")
+count=0
+while IFS= read -r wt; do
+  [ "$wt" = "$main" ] && continue
+  [ -d "$wt" ] || continue
+  count=$((count + 1))
+  if [ "$(stat -f %d "$wt")" != "$main_dev" ]; then
+    bad "worktree on another volume, clones can't reach it: $wt"
+  fi
+done < <(git -C "$main" worktree list --porcelain | sed -n 's/^worktree //p')
+[ "$count" = 0 ] && info "no linked worktrees yet" || info "$count linked worktree(s); see real disk use with: apfs-private-size <worktree>"
+
+echo
+if [ "$problems" = 0 ]; then echo "all good"; else echo "$problems problem(s) found"; fi
+exit $((problems > 0))

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Claude Code WorktreeCreate hook.
+# Claude Code WorktreeCreate hook for zero-cost-worktrees.
+# Install: ./install.sh --claude-code
 # A WorktreeCreate hook REPLACES Claude's default `git worktree add`, so this
 # re-implements it (<repo>/.claude/worktrees/<name>, branch worktree-<name>,
 # based on origin/<default branch> like worktree.baseRef=fresh), then runs
@@ -40,6 +41,7 @@ else
   fi
 fi
 
-"$HOME/.local/bin/wt-setup-deps" --include "$DIR" || true
+setup=$(command -v wt-setup-deps || echo "$HOME/.local/bin/wt-setup-deps")
+"$setup" --include "$DIR" || true
 
 echo "$DIR" >&3

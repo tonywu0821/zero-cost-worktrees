@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# wt-new — create a git worktree with its dependencies ready to use.
+#
+# Usage: wt-new <path> [<branch>] [<start-point>]
+#
+#   Creates branch <branch> (default: the folder name of <path>) from
+#   <start-point> (default: HEAD) and checks it out at <path>. If <branch>
+#   already exists it is checked out instead. Then runs
+#   `wt-setup-deps --include` on the new worktree.
+#
+# Run it from inside the repository.
+
+set -euo pipefail
+
+case "${1:-}" in
+  ""|-h|--help) sed -n '2,11p' "$0"; [ -n "${1:-}" ]; exit $? ;;
+esac
+
+path=$1
+branch=${2:-$(basename "$path")}
+start=${3:-HEAD}
+
+if git show-ref --verify --quiet "refs/heads/$branch"; then
+  git worktree add "$path" "$branch"
+else
+  git worktree add -b "$branch" "$path" "$start"
+fi
+
+setup=$(command -v wt-setup-deps || echo "$(dirname "$0")/wt-setup-deps")
+"$setup" --include "$path"
+echo "ready: $(cd "$path" && pwd)"
